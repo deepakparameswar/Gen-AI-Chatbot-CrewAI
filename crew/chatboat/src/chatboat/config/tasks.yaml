@@ -1,0 +1,88 @@
+collect_user_query:
+  description: >
+    Classify the user's message as 'greeting' or 'issue'.
+    If GREETING-ONLY: reply warmly, set proceed=false.
+    If ISSUE: extract policyNumber and problemDescription.
+  expected_output: >
+    STRICT JSON:
+      intent: "greeting" | "issue"
+      proceed: boolean
+      greeting_response: string | null
+      policyNumber: string | null
+      problemDescription: string | null
+      missing_fields: array
+  agent: chat_assistant
+
+analyse_issue:
+  description: >
+    Validate that both policyNumber and problemDescription are present and meaningful.
+  expected_output: >
+    STRICT JSON:
+      proceed: boolean
+      missing_fields: array
+  agent: issue_analyser
+  context:
+    - collect_user_query
+
+decide_and_reply:
+  description: >
+    If greeting: send final greeting and stop.
+    If missing_fields: ask only for missing details.
+    If complete: approve or decline relevance.
+  expected_output: >
+    STRICT JSON:
+      stop: boolean
+      proceed_to_ticket: boolean
+      approve: boolean | null
+      final_user_message: string
+      reason: string | null
+  agent: manager
+  context:
+    - collect_user_query
+    - analyse_issue
+
+create_task:
+  description: >
+    IMPORTANT: If decide_and_reply.proceed_to_ticket == true:
+      1. DO NOT invent ticket IDs or pretend a ticket is created.
+      2. You MUST call the registered tool named TaskWriterTool.
+        - Call it exactly with:
+            policy_number: the extracted policyNumber
+            description: the extracted problemDescription
+        - Wait for the tool response and extract the ticket_id.
+        - Respond with a JSON object containing:
+            status: "CREATED"
+            ticket_id: the ticket_id from the tool's response
+            message_to_user: a short confirmation to the user that their ticket was created.
+    If decide_and_reply.proceed_to_ticket != true:
+      - DO NOT call the tool.
+      - Return a JSON object with:
+          status: "SKIP"
+          ticket_id: null
+          message_to_user: a short reason why no ticket was created.
+  expected_output: >
+    STRICT JSON:
+      status: "CREATED" | "SKIP"
+      ticket_id: string | null
+      message_to_user: string
+  agent: task_desk
+  context:
+    - collect_user_query
+    - analyse_issue
+    - decide_and_reply
+
+reply_to_user:
+  description: >
+    Take all previous results and generate a final, polite, user-facing message.
+    - If greeting: return the greeting_response or final_user_message.
+    - If missing_fields: politely request them.
+    - If ticket created: confirm with ticket ID.
+    - If skipped: explain why in plain language.
+  expected_output: >
+    A short, polite, natural language message to send to the user.
+  agent: chat_assistant
+  context:
+    - collect_user_query
+    - analyse_issue
+    - decide_and_reply
+    - create_task
